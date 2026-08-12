@@ -24,7 +24,7 @@ services:
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-guest}
     ports:
       - "5672:5672"
-      - "15672:15672"   # management UI: http://localhost:15672
+      - "15672:15672"   # management UI: http://localhost:15672 (guest/guest)
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
     healthcheck:
@@ -36,8 +36,25 @@ services:
   migrate:
     build: .
     command: alembic upgrade head
-    environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://payments:payments@postgres:5432/payments}
+    environment: &app_env
+      DB_USER: ${POSTGRES_USER:-payments}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-payments}
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: ${POSTGRES_DB:-payments}
+      API_KEY: ${API_KEY:-super-secret-api-key}
+      RABBITMQ_USER: ${RABBITMQ_USER:-guest}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-guest}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_VHOST: /
+      OUTBOX_POLL_INTERVAL_SECONDS: ${OUTBOX_POLL_INTERVAL_SECONDS:-0.5}
+      OUTBOX_BATCH_SIZE: ${OUTBOX_BATCH_SIZE:-20}
+      GATEWAY_MIN_DELAY_SECONDS: ${GATEWAY_MIN_DELAY_SECONDS:-2}
+      GATEWAY_MAX_DELAY_SECONDS: ${GATEWAY_MAX_DELAY_SECONDS:-5}
+      GATEWAY_SUCCESS_RATE: ${GATEWAY_SUCCESS_RATE:-0.9}
+      MAX_PROCESSING_RETRIES: ${MAX_PROCESSING_RETRIES:-3}
+      WEBHOOK_TIMEOUT_SECONDS: ${WEBHOOK_TIMEOUT_SECONDS:-3}
     depends_on:
       postgres:
         condition: service_healthy
@@ -46,12 +63,7 @@ services:
     build: .
     restart: unless-stopped
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000
-    environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://payments:payments@postgres:5432/payments}
-      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://guest:guest@rabbitmq:5672/}
-      API_KEY: ${API_KEY:-super-secret-api-key}
-      OUTBOX_POLL_INTERVAL_SECONDS: ${OUTBOX_POLL_INTERVAL_SECONDS:-0.5}
-      OUTBOX_BATCH_SIZE: ${OUTBOX_BATCH_SIZE:-20}
+    environment: *app_env
     ports:
       - "8000:8000"
     depends_on:
@@ -70,16 +82,8 @@ services:
   consumer:
     build: .
     restart: unless-stopped
-    command: faststream run app.consumer.main:app
-    environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://payments:payments@postgres:5432/payments}
-      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://guest:guest@rabbitmq:5672/}
-      GATEWAY_MIN_DELAY_SECONDS: ${GATEWAY_MIN_DELAY_SECONDS:-2}
-      GATEWAY_MAX_DELAY_SECONDS: ${GATEWAY_MAX_DELAY_SECONDS:-5}
-      GATEWAY_SUCCESS_RATE: ${GATEWAY_SUCCESS_RATE:-0.9}
-      MAX_PROCESSING_RETRIES: ${MAX_PROCESSING_RETRIES:-3}
-      WEBHOOK_MAX_RETRIES: ${WEBHOOK_MAX_RETRIES:-3}
-      WEBHOOK_TIMEOUT_SECONDS: ${WEBHOOK_TIMEOUT_SECONDS:-5}
+    command: faststream run app.consumer.handler:app
+    environment: *app_env
     depends_on:
       postgres:
         condition: service_healthy

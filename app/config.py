@@ -1,15 +1,18 @@
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+BASE_DIR = Path(__file__).resolve().parent.parent
+print(BASE_DIR)
 
 class Settings(BaseSettings):
-    # Application
+    # Приложение
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
     api_key: str = Field(..., alias="API_KEY")
 
-    # Database
+    # База данных
     db_user: str = Field(..., alias="DB_USER")
     db_password: SecretStr = Field(..., alias="DB_PASSWORD")
     db_host: str = Field(default="localhost", alias="DB_HOST")
@@ -37,7 +40,7 @@ class Settings(BaseSettings):
         alias="OUTBOX_BATCH_SIZE",
     )
 
-    # Gateway emulation
+    # Эмуляция платёжного шлюза
     gateway_min_delay_seconds: float = Field(
         default=2,
         alias="GATEWAY_MIN_DELAY_SECONDS",
@@ -55,11 +58,7 @@ class Settings(BaseSettings):
         alias="MAX_PROCESSING_RETRIES",
     )
 
-    # Webhook delivery
-    webhook_max_retries: int = Field(
-        default=3,
-        alias="WEBHOOK_MAX_RETRIES",
-    )
+    # Доставка webhook
     webhook_timeout_seconds: float = Field(
         default=3,
         alias="WEBHOOK_TIMEOUT_SECONDS",

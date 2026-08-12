@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from faststream.rabbit import RabbitBroker
 
 from app.api.payments import router as payments_router
-from app.broker import (
+from app.broker.topology import (
     dlq_queue,
     dlx_exchange,
     main_exchange,
@@ -24,9 +24,9 @@ broker = RabbitBroker(settings.rabbitmq_url)
 
 
 async def _declare_topology(broker: RabbitBroker) -> None:
-    """Idempotently declares all exchanges/queues used by the system. Both the
-    API (publisher) and the consumer declare the same topology on startup so the
-    service works regardless of which process starts first.
+    """Идемпотентно объявляет все exchange'и/очереди, используемые системой.
+    И API (публикатор), и consumer объявляют одинаковую топологию при старте,
+    чтобы сервис работал независимо от того, какой процесс поднимется первым.
     """
     await broker.declare_exchange(main_exchange)
     await broker.declare_queue(payments_new_queue)
@@ -62,9 +62,9 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="Payment Processing Service",
-    description="Async payment processing microservice with outbox pattern, "
-    "RabbitMQ-based worker and webhook notifications.",
+    title="Сервис обработки платежей",
+    description="Асинхронный микросервис обработки платежей, использующий паттерн Outbox,"
+    "воркер на базе RabbitMQ и уведомления через вебхуки.",
     version="1.0.0",
     lifespan=lifespan,
 )

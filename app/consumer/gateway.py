@@ -5,10 +5,10 @@ from app.config import get_settings
 
 
 async def process_payment_via_gateway() -> bool:
-    """Emulates calling an external payment gateway: takes 2-5 seconds and
-    succeeds ~90% of the time.
+    """Эмулирует вызов внешнего платёжного шлюза: занимает 2-5 секунд и
+    успешен в 90% случаев.
 
-    Returns True on success, False on a (business) decline.
+    Возвращает True при успехе, False при (бизнес-)отказе.
     """
     settings = get_settings()
     delay = random.uniform(

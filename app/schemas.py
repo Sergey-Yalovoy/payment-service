@@ -17,24 +17,34 @@ class PaymentCreateRequest(BaseModel):
 
 
 class PaymentCreateResponse(BaseModel):
-    payment_id: uuid.UUID
-    status: PaymentStatus
-    created_at: datetime
+    payment_id: uuid.UUID = Field(description="Идентификатор созданного платежа")
+    status: PaymentStatus = Field(description="Текущий статус платежа")
+    created_at: datetime = Field(description="Момент создания платежа (UTC)")
 
 
 class PaymentResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: uuid.UUID = Field(serialization_alias="payment_id")
-    amount: Decimal
-    currency: Currency
-    description: str | None
-    metadata: dict[str, Any] | None = Field(validation_alias="meta_data")
-    status: PaymentStatus
-    idempotency_key: str
-    webhook_url: str
-    created_at: datetime
-    processed_at: datetime | None
+    id: uuid.UUID = Field(
+        serialization_alias="payment_id",
+        description="Идентификатор платежа",
+    )
+    amount: Decimal = Field(description="Сумма платежа")
+    currency: Currency = Field(description="Валюта платежа")
+    description: str | None = Field(description="Описание платежа")
+    metadata: dict[str, Any] | None = Field(
+        validation_alias="meta_data",
+        description="Произвольные метаданные, переданные при создании",
+    )
+    status: PaymentStatus = Field(description="Текущий статус платежа")
+    idempotency_key: str = Field(description="Ключ идемпотентности запроса")
+    webhook_url: str = Field(
+        description="URL, на который отправляется webhook-уведомление о результате"
+    )
+    created_at: datetime = Field(description="Момент создания платежа (UTC)")
+    processed_at: datetime | None = Field(
+        description="Момент обработки платежа (UTC), null пока платёж в status=pending"
+    )
 
 
 class WebhookPayload(BaseModel):

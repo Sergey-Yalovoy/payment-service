@@ -16,9 +16,9 @@ settings = get_settings()
 
 
 async def _publish_batch(session: AsyncSession, broker: RabbitBroker) -> int:
-    """Selects a batch of pending outbox rows with FOR UPDATE SKIP LOCKED so that
-    (in a future multi-instance deployment) several relay workers never race on
-    the same row, publishes each to RabbitMQ, and marks it as published.
+    """Выбирает пачку pending-строк outbox с FOR UPDATE SKIP LOCKED (чтобы в
+    будущем мультиинстансном развёртывании несколько реле-воркеров не гонялись
+    за одной строкой), публикует каждую в RabbitMQ и помечает как published.
     """
     result = await session.execute(
         select(Outbox)
@@ -37,7 +37,7 @@ async def _publish_batch(session: AsyncSession, broker: RabbitBroker) -> int:
         )
         row.status = OutboxStatus.PUBLISHED
         row.published_at = datetime.now(timezone.utc)
-        logger.info(f"Published outbox event {row.id} ({row.event_type})")
+        logger.info("Published outbox event %s (%s)", row.id, row.event_type)
 
     if rows:
         await session.commit()
@@ -48,10 +48,13 @@ async def _publish_batch(session: AsyncSession, broker: RabbitBroker) -> int:
 
 
 async def outbox_relay_loop(broker: RabbitBroker, stop_event: asyncio.Event) -> None:
-    """Background task started alongside the FastAPI app. Runs forever until
-    stop_event is set, polling the outbox table and relaying new events.
+    """Фоновая задача, запущенная рядом с FastAPI-приложением. Работает, пока
+    не выставлен stop_event, опрашивая таблицу outbox и публикуя новые события.
     """
-    logger.info(f"Outbox relay started (interval={settings.outbox_poll_interval_seconds}s)", )
+    logger.info(
+        "Outbox relay started (interval=%ss)",
+        settings.outbox_poll_interval_seconds,
+    )
     while not stop_event.is_set():
         try:
             async with session_maker() as session:

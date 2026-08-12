@@ -53,12 +53,7 @@ class PaymentService:
                     event_type="payment.new",
                     payload={
                         "payment_id": str(payment.id),
-                        "amount": str(payment.amount),
-                        "currency": payment.currency.value,
-                        "description": payment.description,
-                        "metadata": payment.meta_data,
-                        "webhook_url": payment.webhook_url,
-                        "idempotency_key": payment.idempotency_key,
+                        "event_type": "payment.new",
                     },
                     status=OutboxStatus.PENDING,
                 )

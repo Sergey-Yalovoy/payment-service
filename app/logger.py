@@ -1,5 +1,3 @@
-# app/logging.py
-
 import logging
 
 from app.config import get_settings

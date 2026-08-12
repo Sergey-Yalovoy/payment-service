@@ -6,12 +6,12 @@ from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
-from app.config import settings
+from app.config import get_settings
 from app.database import Base
-from app import models  # noqa: F401  ensures models are registered on Base.metadata
+from app import models  # noqa: F401  гарантирует регистрацию моделей в Base.metadata
 
 config = context.config
-config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
+config.set_main_option("sqlalchemy.url", get_settings().db_url)
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)

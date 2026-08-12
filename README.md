@@ -1,158 +1,136 @@
 # Payment Processing Service
 
-Асинхронный микросервис обработки платежей: FastAPI + SQLAlchemy 2.0 (async) +
-PostgreSQL + RabbitMQ (FastStream) + Alembic. Реализует Outbox pattern,
-идемпотентность, retry с экспоненциальной задержкой и Dead Letter Queue.
+Тестовое задание. Асинхронный микросервис обработки платежей: API создаёт платёж,
+событие публикуется в RabbitMQ (Outbox pattern), отдельный consumer проводит платёж
+через эмулятор платёжного шлюза, обновляет статус в БД и шлёт webhook-уведомление
+клиенту. Есть идемпотентность, retry с экспоненциальной задержкой и Dead Letter Queue.
 
-## Архитектура
+Стек: FastAPI, Pydantic v2, SQLAlchemy 2.0 (async), asyncpg, Alembic, FastStream
+(RabbitMQ), httpx, PostgreSQL 16, RabbitMQ 3.13, Docker Compose, pytest.
 
-```
-                 ┌──────────────┐        outbox table         ┌────────────────┐
- client ───POST──▶   API (FastAPI) ──────(same TX as payment)──▶   PostgreSQL   │
-                 └──────┬───────┘                              └───────┬────────┘
-                        │ background task                              │
-                        │ (outbox relay, polls                         │ SELECT ... FOR UPDATE
-                        │  pending rows every 0.5s)                    │ SKIP LOCKED
-                        ▼                                               │
-                 payments.exchange ──▶ payments.new (queue) ◀───────────┘
-                                              │
-                                              ▼
-                                        Consumer (FastStream)
-                                        1. вызывает эмулятор шлюза (2-5с, 90%/10%)
-                                        2. обновляет статус платежа в БД
-                                        3. шлёт webhook (httpx + tenacity retry)
-                                              │
-                                   при ошибке (1)/(2) ─┐
-                                              ▼         │ retry.1 (2s TTL)
-                                   payments.retry.exchange ─▶ retry.2 (4s TTL) ──┐
-                                              ▲                retry.3 (8s TTL) ◀┘
-                                              │ (после TTL истекает,             │
-                                              │  DLX возвращает в payments.new)  │
-                                              └───────────────────────────────────┘
-                                   после 3 неудачных попыток ─▶ payments.dlx ─▶ payments.dlq
-```
+## Как это работает
+
+Клиент отправляет POST-запрос в FastAPI.
+
+API в рамках одной транзакции создаёт запись о платеже в таблице payments и одновременно создаёт запись в outbox. Благодаря этому мы гарантируем, что платёж и событие о нём либо сохранятся вместе, либо транзакция полностью откатится.
+
+Затем фоновая задача outbox relay периодически читает необработанные записи из outbox. Для параллельной обработки используется FOR UPDATE SKIP LOCKED, чтобы несколько экземпляров relay не взяли одну и ту же запись.
+
+Relay публикует событие в RabbitMQ через payments.exchange, после чего сообщение попадает в очередь payments.new.
+
+consumer на FastStream получает сообщение и сначала валидирует его с помощью Pydantic-схемы.
+
+После успешной валидации PaymentService выполняет основную бизнес-логику: обращается к платёжному шлюзу и обновляет статус платежа в базе данных.
+
+После этого consumer отправляет webhook внешней системе.
+
+Если обработка завершилась успешно, сообщение подтверждается через ACK и удаляется из основной очереди.
+
+Если во время обработки произошла ошибка, сообщение отправляется на повторную обработку через delay-очередь. Используются три очереди с задержками: retry.1 - 2 секунды, retry.2 - 4 секунды и retry.3 - 8 секунд.
+
+После трёх неудачных попыток сообщение больше не отправляется на retry, а помещается в payments.dlq - очередь для сообщений, которые не удалось обработать автоматически.
+
+## Тонкие и важные моменты
 
 ### Outbox pattern
 
-При создании платежа в **одной транзакции** сохраняется строка `payments` и
-строка `outbox` (`event_type=payment.new`). Так публикация события никогда не
-теряется, даже если брокер недоступен в момент запроса.
+При создании платежа в **одной транзакции** сохраняются строка `payments` и строка
+`outbox` (`event_type=payment.new`). Публикация события не теряется даже если брокер
+недоступен в момент запроса: фоновая задача (`app/outbox_relay.py`) в lifespan
+FastAPI-приложения каждые `OUTBOX_POLL_INTERVAL_SECONDS` (по умолчанию 0.5с)
+выбирает неопубликованные строки `SELECT ... FOR UPDATE SKIP LOCKED`, публикует их
+в RabbitMQ и помечает `published`. `SKIP LOCKED` делает safe одновременный запуск
+нескольких инстансов реле.
 
-Отдельная фоновая задача (`app/outbox_relay.py`), запущенная в `lifespan`
-FastAPI-приложения, каждые `OUTBOX_POLL_INTERVAL_SECONDS` выбирает пачку
-неопубликованных строк (`SELECT ... FOR UPDATE SKIP LOCKED` — безопасно для
-нескольких инстансов API), публикует их в RabbitMQ и помечает `published`.
+### Классификация ошибок (Permanent vs Transient)
 
-### RabbitMQ: exchange'и, очереди, retry, DLQ
+Это центральное решение: retry лечит только временные сбои, поэтому сообщения с
+принципиально невалидным контентом не должны гоняться по очереди.
 
-| Объект | Тип | Назначение |
-|---|---|---|
-| `payments.exchange` | direct | основной exchange, публикация `payment.new` |
-| `payments.new` | queue | очередь, которую слушает consumer |
-| `payments.retry.exchange` | direct | exchange для delay-очередей |
-| `payments.retry.1/2/3` | queue | TTL 2s / 4s / 8s, без консьюмеров; `x-dead-letter-exchange=payments.exchange` — по истечении TTL сообщение возвращается в `payments.new` |
-| `payments.dlx` | direct | dead-letter exchange |
-| `payments.dlq` | queue | финальная очередь для сообщений, не обработанных за 3 попытки |
+- **Permanent** (ретраить бессмысленно) → сразу `payments.dlq`:
+  - `payment_id` отсутствует / не является UUID;
+  - `event_type` <> `payment.new`;
+  - тело не проходит `PaymentCreatedMessage.model_validate`.
+  Валидация тела - единственное место, где проверяется контракт сообщения.
+- **Transient** (может пройти с повторной попытки) → delay-очереди `retry.1/2/3`,
+  после исчерпания бюджета → `payments.dlq`:
+  - `PaymentNotFoundError` - существо возможно ещё не видно из БД (гонка outbox→consumer);
+  - `PaymentGatewayError` - шлюз упал (timeout, 5xx). **Отличие**: бизнес-отказ шлюза
+    (шлюз вернул "declined") - это нормальный результат → статус `FAILED`,
+    webhook отправляется, сообщение ACK. Исключение шлюза → обработка не завершена → retry.
+  - `WebhookDeliveryError` - endpoint временно недоступен.
 
-Consumer при ошибке обработки (не webhook, а именно бизнес-логики/БД) читает
-заголовок `x-retry-count` сообщения и:
-- если `< 3` — публикует сообщение в `payments.retry.exchange` с соответствующим
-  routing key (`retry.1/2/3`), увеличив счётчик в заголовке. Через TTL сообщение
-  автоматически возвращается в `payments.new` (классический паттерн
-  "delay queue" в RabbitMQ, без плагина delayed-message);
-- если `>= 3` — публикует сообщение в `payments.dlx` → `payments.dlq`.
+Иерархия ошибок: `app/consumer/errors.py`. Политика retry/DLQ: `app/broker/retry.py`.
 
-Ошибки доставки webhook обрабатываются **отдельно**, внутри самого consumer'а,
-через `tenacity` (3 попытки, экспоненциальный backoff) — они не влияют на
-статус платежа (он уже сохранён в БД) и не приводят к повторной обработке
-через очередь.
+### Идемпотентность consumer'а (at-least-once)
 
-### Идемпотентность
-
-- **На уровне API**: заголовок `Idempotency-Key` обязателен. Если платёж с
-  таким ключом уже существует — возвращается существующий платёж (200 OK)
-  вместо создания дубликата. Гонки при параллельных запросах с одинаковым
-  ключом дополнительно защищены уникальным индексом в БД
-  (`payments.idempotency_key`) и обработкой `IntegrityError`.
-- **На уровне consumer'а**: если сообщение из очереди доставлено повторно
-  (redelivery), а платёж уже находится в терминальном статусе
-  (`succeeded`/`failed`), эмулятор шлюза повторно не вызывается — просто ещё
-  раз отправляется webhook с уже известным результатом.
-
-### Аутентификация
-
-Все эндпоинты `/api/v1/*` защищены статическим ключом в заголовке
-`X-API-Key` (см. `app/auth.py`, значение — переменная окружения `API_KEY`).
-
-## Стек
-
-FastAPI, Pydantic v2, SQLAlchemy 2.0 (async, asyncpg), Alembic, FastStream
-(RabbitMQ), httpx, tenacity, PostgreSQL 16, RabbitMQ 3.13, Docker Compose.
-
-## Структура проекта
+При повторной доставке сообщения (`x-retry-count > 0`) платёж может быть уже в
+терминальном статусе. `PaymentService.process` проверяет статус: если `PENDING` -
+вызывает шлюз; иначе - **пропускает шлюз** (повторного списания нет) и просто
+переотправляет webhook с уже известным результатом. Это типичная схема для
+at-least-once delivery.
 
 ```
-app/
-  api/payments.py       # POST/GET /api/v1/payments
-  consumer/
-    main.py             # FastStream consumer: обработка + retry/DLQ routing
-    gateway.py           # эмулятор внешнего платёжного шлюза
-    webhook.py           # отправка webhook с retry (tenacity)
-  broker.py              # топология RabbitMQ (exchanges/queues/DLQ)
-  outbox_relay.py        # фоновая задача-реле outbox -> RabbitMQ
-  models.py               # SQLAlchemy модели: Payment, Outbox
-  schemas.py               # Pydantic v2 схемы запросов/ответов
-  auth.py                   # проверка X-API-Key
-  config.py                  # настройки (pydantic-settings)
-  database.py                 # async engine/session
-  main.py                      # FastAPI app + lifespan (broker connect, outbox relay)
-alembic/                        # миграции
-docker-compose.yml
-Dockerfile
-requirements.txt
+attempt 1: gateway → success, DB → succeeded, webhook → 500 (retry)
+attempt 2: DB → succeeded, gateway → SKIP, webhook → retry
+attempt 3: DB → succeeded, gateway → SKIP, webhook → retry
+DLQ
 ```
 
-## Запуск
+Платеж при этом уже `succeeded`, а webhook не доставлен. Для ТЗ это норм (DLQ даёт
+возможность разобраться вручную); в проде стоило бы вынести доставку webhook в
+отдельную сущность/outbox.
 
-1. Скопируйте пример переменных окружения:
-
-   ```bash
-   cp .env.example .env
-   ```
-
-2. Поднимите всё окружение:
-
-   ```bash
-   docker compose up --build
-   ```
-
-   Это поднимет: `postgres`, `rabbitmq` (management UI на
-   http://localhost:15672, guest/guest), одноразовый сервис `migrate`
-   (применяет Alembic-миграции и завершается), `api` (http://localhost:8000)
-   и `consumer`.
-
-3. Проверьте, что всё живо:
-
-   ```bash
-   curl http://localhost:8000/health
-   ```
-
-   Документация OpenAPI: http://localhost:8000/docs
-
-### Локальный запуск без Docker (для разработки)
+## Запуск (Docker)
 
 ```bash
-pip install -r requirements.txt
-# поднимите postgres и rabbitmq локально, укажите их адреса в .env
+cp .env.example .env        # при желании поменять ключи/пароли
+docker compose up --build
+```
+
+Поднимаются: `postgres`, `rabbitmq` (management UI: http://localhost:15672,
+guest/guest), одноразовый `migrate` (alembic upgrade head), `api`
+(http://localhost:8000), `consumer`.
+
+Проверка:
+
+```bash
+curl http://localhost:8000/health
+curl http://localhost:8000/docs    # OpenAPI
+```
+
+## Локальный запуск без Docker (для разработки)
+
+```bash
+pip install poetry
+poetry install
+# поднимите postgres и rabbitmq сами, укажите адреса в .env
 alembic upgrade head
 uvicorn app.main:app --reload            # терминал 1: API
-faststream run app.consumer.main:app     # терминал 2: consumer
+faststream run app.consumer.handler:app  # терминал 2: consumer
 ```
+
+## Тесты
+
+```bash
+pip install -r requirements.txt pytest pytest-asyncio aiosqlite greenlet
+pytest
+```
+
+Tests run on an in-memory SQLite database (the models use dialect-agnostic
+`sa.Uuid` / `JSON().with_variant(JSONB, "postgresql")`, so the same metadata
+works on SQLite for tests and on Postgres in prod). Broker interactions are
+tested with a fake broker - no RabbitMQ needed. Covered:
+
+- `tests/test_broker_retry.py` - backoff формула (2s/4s/8s), attempt number, роутинг retry → DLQ;
+- `tests/test_consumer_schemas.py` - контракт сообщения: валидное/невалидное тело;
+- `tests/test_payment_service.py` - всё про шлюз: успех/отказ/исключение, `PaymentNotFound`, идемпотентность (шлюз не вызывается повторно);
+- `tests/test_webhook.py` - успех и ошибки доставки → `WebhookDeliveryError`;
+- `tests/test_handler.py` - оркестрация: невалидное сообщение → сразу DLQ, transient → retry, исчерпание попыток → DLQ, отказ webhook → retry.
 
 ## Примеры запросов
 
-Все примеры используют API-ключ по умолчанию из `.env.example`
-(`super-secret-api-key`) — замените на свой в проде.
+Ключ по умолчанию из `.env.example` - `super-secret-api-key`.
 
 ### Создать платёж
 
@@ -170,48 +148,23 @@ curl -X POST http://localhost:8000/api/v1/payments \
       }'
 ```
 
-Ответ `202 Accepted`:
-
-```json
-{
-  "payment_id": "b3f2b1a0-....",
-  "status": "pending",
-  "created_at": "2026-08-10T18:50:19.297239Z"
-}
-```
-
-Повторный запрос с тем же `Idempotency-Key` вернёт `200 OK` с уже
-существующим платежом (без повторной обработки).
+Ответ `202 Accepted` с `payment_id`. Повторный запрос с тем же
+`Idempotency-Key` вернёт `200 OK` с существующим платёжом.
 
 ### Получить платёж
 
 ```bash
-curl http://localhost:8000/api/v1/payments/b3f2b1a0-.... \
+curl http://localhost:8000/api/v1/payments/<payment_id> \
   -H "X-API-Key: super-secret-api-key"
 ```
 
-```json
-{
-  "payment_id": "b3f2b1a0-....",
-  "amount": "1500.00",
-  "currency": "RUB",
-  "description": "Оплата заказа #42",
-  "metadata": {"order_id": 42, "customer_id": "cust_1"},
-  "status": "succeeded",
-  "idempotency_key": "order-42-attempt-1",
-  "webhook_url": "https://example.com/webhooks/payments",
-  "created_at": "2026-08-10T18:50:19.297239Z",
-  "processed_at": "2026-08-10T18:50:21.812345Z"
-}
-```
+### Webhook-уведомление
 
-### Формат webhook-уведомления
-
-Consumer отправляет `POST` на `webhook_url` с телом:
+Consumer шлёт POST на `webhook_url`:
 
 ```json
 {
-  "payment_id": "b3f2b1a0-....",
+  "payment_id": "b3f2b1a0-...",
   "status": "succeeded",
   "amount": "1500.00",
   "currency": "RUB",
@@ -222,18 +175,15 @@ Consumer отправляет `POST` на `webhook_url` с телом:
 ## Миграции
 
 ```bash
-# создать новую миграцию по изменениям в моделях
+docker compose run --rm migrate alembic upgrade head          # применить
 docker compose run --rm migrate alembic revision --autogenerate -m "описание"
-
-# применить миграции вручную
-docker compose run --rm migrate alembic upgrade head
 ```
 
-## Что можно улучшить дальше (за рамками тестового задания)
+## Что можно улучшить дальше (за рамками тестового)
 
-- Несколько инстансов outbox relay безопасны за счёт `SKIP LOCKED`, но для
-  продакшена лучше вынести реле в отдельный процесс/сервис.
-- Хранить статус доставки webhook (например, отдельную таблицу
-  `webhook_deliveries`) для наблюдаемости неуспешных доставок.
+- Вынести доставку webhook в отдельную сущность `WebhookDelivery` (таблица
+  + независимый retry) - сейчас при исчерпании retry-бюджета вебхук может
+  остаться недоставленным при уже `succeeded` платеже.
 - Метрики/трейсинг (Prometheus/OpenTelemetry) для очередей и обработчика.
 - Rate limiting и ротация API-ключей вместо одного статического значения.
+- Отдельный процесс для outbox relay (сейчас он живёт в lifespan API).

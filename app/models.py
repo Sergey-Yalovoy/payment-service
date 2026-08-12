@@ -2,7 +2,7 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Enum, Numeric, String, Text, func
+from sqlalchemy import JSON, DateTime, Enum, Numeric, String, Text, Uuid, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -30,14 +30,18 @@ class Payment(Base):
     __tablename__ = "payments"
 
     id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+        Uuid(as_uuid=True).with_variant(UUID(as_uuid=True), "postgresql"),
+        primary_key=True,
+        default=uuid.uuid4,
     )
     amount: Mapped[float] = mapped_column(Numeric(12, 2), nullable=False)
     currency: Mapped[Currency] = mapped_column(
         Enum(Currency, name="currency_enum"), nullable=False
     )
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
-    meta_data: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    meta_data: Mapped[dict | None] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), nullable=True
+    )
     status: Mapped[PaymentStatus] = mapped_column(
         Enum(PaymentStatus, name="payment_status_enum"),
         nullable=False,
@@ -63,7 +67,9 @@ class Outbox(Base):
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
     event_type: Mapped[str] = mapped_column(String(255), nullable=False)
-    payload: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    payload: Mapped[dict] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), nullable=False
+    )
     status: Mapped[OutboxStatus] = mapped_column(
         Enum(OutboxStatus, name="outbox_status_enum"),
         nullable=False,
