@@ -2,7 +2,7 @@
 объявляет топологию при старте) и consumer'а платежей.
 """
 
-from faststream.rabbit import ExchangeType, RabbitExchange, RabbitQueue
+from faststream.rabbit import ExchangeType, RabbitBroker, RabbitExchange, RabbitQueue
 
 from app.config import get_settings
 
@@ -65,3 +65,39 @@ dlq_queue = RabbitQueue(
     durable=True,
     routing_key="payments.new.dlq",
 )
+
+
+async def _declare_and_bind(
+    broker: RabbitBroker,
+    exchange: RabbitExchange,
+    queue: RabbitQueue,
+) -> None:
+    """Объявляет exchange и очередь и биндит очередь к exchange.
+
+    ``RabbitBroker.declare_queue`` сам по себе очередь к exchange'у НЕ
+    привязывает (только к default exchange по имени очереди). Без явного
+    bind'а сообщения, опубликованные в ``payments.retry.exchange`` /
+    ``payments.dlx`` с routing_key нашей очереди, будут тихо отброшены, а
+    retry/DLQ перестанут работать ("зависший" ретрай на первой попытке).
+    """
+    declared_exchange = await broker.declare_exchange(exchange)
+    declared_queue = await broker.declare_queue(queue)
+    await declared_queue.bind(
+        declared_exchange,
+        routing_key=queue.routing_key or queue.name,
+    )
+
+
+async def declare_topology(broker: RabbitBroker) -> None:
+    """Идемпотентно объявляет всю топологию и привязывает все очереди.
+
+    Используется на старте и API (публикатор), и consumer'а, чтобы сервис
+    работал независимо от того, какой процесс поднимется первым.
+    """
+    await _declare_and_bind(broker, main_exchange, payments_new_queue)
+
+    await broker.declare_exchange(retry_exchange)
+    for queue in retry_queues:
+        await _declare_and_bind(broker, retry_exchange, queue)
+
+    await _declare_and_bind(broker, dlx_exchange, dlq_queue)

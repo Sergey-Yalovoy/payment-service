@@ -70,5 +70,6 @@ async def test_transient_route_retries_until_budget_exhausted():
     await route_transient_to_retry_or_dlq(broker, body, MAX_RETRIES + 1)
 
     routing_keys = [c["routing_key"] for c in broker.published]
+    print(routing_keys[:MAX_RETRIES], [f"retry.{i}" for i in range(1, MAX_RETRIES + 1)] )
     assert routing_keys[:MAX_RETRIES] == [f"retry.{i}" for i in range(1, MAX_RETRIES + 1)]
     assert routing_keys[MAX_RETRIES:] == ["payments.new.dlq"]

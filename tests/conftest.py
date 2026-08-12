@@ -1,6 +1,7 @@
 import os
 from types import SimpleNamespace
 
+import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -9,6 +10,26 @@ os.environ.setdefault("API_KEY", "test-api-key")
 os.environ.setdefault("DB_USER", "test-user")
 os.environ.setdefault("DB_PASSWORD", "test-password")
 os.environ.setdefault("DB_NAME", "test-db")
+
+
+def pytest_addoption(parser):
+    parser.addoption(
+        "--run-e2e",
+        action="store_true",
+        default=False,
+        help="Запускать e2e-тесты (требуют поднятый docker compose с api, rabbitmq, test-webhook)",
+    )
+
+
+def pytest_collection_modifyitems(config, items):
+    """Без ``--run-e2e`` тесты, помеченные ``e2e``, пропускаются."""
+    if not config.getoption("--run-e2e"):
+        skip_e2e = pytest.mark.skip(
+            reason="e2e-тесты требуют запущенный docker compose (добавьте --run-e2e)"
+        )
+        for item in items:
+            if "e2e" in item.keywords:
+                item.add_marker(skip_e2e)
 
 
 @pytest_asyncio.fixture

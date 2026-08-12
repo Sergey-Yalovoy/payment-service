@@ -23,12 +23,9 @@ from app.broker.retry import (
     send_to_dlq,
 )
 from app.broker.topology import (
-    dlq_queue,
-    dlx_exchange,
+    declare_topology,
     main_exchange,
     payments_new_queue,
-    retry_exchange,
-    retry_queues,
 )
 from app.config import get_settings
 from app.consumer.errors import (
@@ -53,16 +50,8 @@ app = FastStream(broker)
 
 
 @app.after_startup
-async def declare_topology():
-    await broker.declare_exchange(main_exchange)
-    await broker.declare_queue(payments_new_queue)
-
-    await broker.declare_exchange(retry_exchange)
-    for q in retry_queues:
-        await broker.declare_queue(q)
-
-    await broker.declare_exchange(dlx_exchange)
-    await broker.declare_queue(dlq_queue)
+async def declare_topology_on_startup():
+    await declare_topology(broker)
     logger.info("Consumer topology declared, waiting for messages on 'payments.new'")
 
 
@@ -112,7 +101,7 @@ async def handle_new_payment(body: dict, message: RabbitMessage) -> None:
         logger.warning(
             "Transient error processing payment %s (attempt %s/%s): %s",
             event.payment_id,
-            attempt_number,
+            attempt_number - 1,
             settings.max_processing_retries,
             exc,
         )

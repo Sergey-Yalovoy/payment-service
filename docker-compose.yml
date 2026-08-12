@@ -3,9 +3,9 @@ services:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-payments}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-payments}
-      POSTGRES_DB: ${POSTGRES_DB:-payments}
+      POSTGRES_USER: ${DB_USER:-payments}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-payments}
+      POSTGRES_DB: ${DB_NAME:-payments}
     ports:
       - "5432:5432"
     volumes:
@@ -15,6 +15,7 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+    env_file: .env
 
   rabbitmq:
     image: rabbitmq:3.13-management-alpine
@@ -37,27 +38,15 @@ services:
     build: .
     command: alembic upgrade head
     environment: &app_env
-      DB_USER: ${POSTGRES_USER:-payments}
-      DB_PASSWORD: ${POSTGRES_PASSWORD:-payments}
       DB_HOST: postgres
       DB_PORT: 5432
-      DB_NAME: ${POSTGRES_DB:-payments}
-      API_KEY: ${API_KEY:-super-secret-api-key}
-      RABBITMQ_USER: ${RABBITMQ_USER:-guest}
-      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-guest}
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       RABBITMQ_VHOST: /
-      OUTBOX_POLL_INTERVAL_SECONDS: ${OUTBOX_POLL_INTERVAL_SECONDS:-0.5}
-      OUTBOX_BATCH_SIZE: ${OUTBOX_BATCH_SIZE:-20}
-      GATEWAY_MIN_DELAY_SECONDS: ${GATEWAY_MIN_DELAY_SECONDS:-2}
-      GATEWAY_MAX_DELAY_SECONDS: ${GATEWAY_MAX_DELAY_SECONDS:-5}
-      GATEWAY_SUCCESS_RATE: ${GATEWAY_SUCCESS_RATE:-0.9}
-      MAX_PROCESSING_RETRIES: ${MAX_PROCESSING_RETRIES:-3}
-      WEBHOOK_TIMEOUT_SECONDS: ${WEBHOOK_TIMEOUT_SECONDS:-3}
     depends_on:
       postgres:
         condition: service_healthy
+    env_file: .env
 
   api:
     build: .
@@ -78,6 +67,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    env_file: .env
 
   consumer:
     build: .
@@ -91,6 +81,15 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+    env_file: .env
+
+  test-webhook:
+    build: .
+    restart: unless-stopped
+    command: uvicorn app.test_webhook:app --host 0.0.0.0 --port 8800
+    ports:
+      - "8800:8800"
+    env_file: .env
 
 volumes:
   postgres_data:
